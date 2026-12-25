@@ -7,6 +7,7 @@ from scipy import stats
 
 from src.preprocessing.loader import load_raw
 from src.preprocessing.filter import apply_filters
+from src.preprocessing.artifacts import reject_by_amplitude
 from src.preprocessing.ica import fit_ica, apply_ica
 from src.analysis.classifier import extract_band_power_features, decode_with_lda
 from pipeline import load_config
@@ -47,8 +48,13 @@ def decode_accuracy(epochs: mne.Epochs, cfg: dict) -> float:
     return scores.mean()
 
 
+def count_over_threshold(epochs: mne.Epochs, threshold_uv: float) -> int:
+    """How many trials config.yaml's amplitude rejection would drop. Drops nothing itself."""
+    return len(epochs) - len(reject_by_amplitude(epochs, {"eeg": threshold_uv * 1e-6}))
+
+
 def run_subject(subject: int, cfg: dict) -> tuple:
-    """Return (no_cleaning_accuracy, ica_cleaned_accuracy) for one subject.
+    """Return (no_cleaning_accuracy, ica_cleaned_accuracy, n_over_threshold, n_trials).
 
     Two arms on the same epochs: as-is (no cleaning at all -- the baseline
     M9's own notebook already uses), versus ICA-cleaned. Answers whether
@@ -56,15 +62,16 @@ def run_subject(subject: int, cfg: dict) -> tuple:
     runs.
 
     Deliberately skips config.yaml's reject_threshold_uv (150uV) amplitude
-    rejection stage for this dataset: confirmed empirically that it drops
-    100% of trials here, because it was tuned against the sample dataset's
-    ~1s auditory epochs, and peak-to-peak amplitude over EEGBCI's much
-    longer 5s imagery window blows past the same fixed threshold on every
-    trial. A real, discovered limitation of a fixed-threshold criterion
-    across differing epoch durations, not a bug to silently work around.
+    rejection stage for this dataset and only counts what it would drop: 650
+    of 675 trials (96%) for subjects 1-15, and all trials of 11 of them. It
+    was tuned against the sample dataset's ~1s auditory epochs; peak-to-peak
+    amplitude over a 5s imagery window is larger, because a longer window
+    has more time to drift. A limitation of a fixed threshold across
+    different epoch durations.
     """
     pp = cfg["preprocessing"]
     epochs = load_subject_epochs(subject, cfg)
+    n_over = count_over_threshold(epochs, pp["reject_threshold_uv"])
 
     acc_no_cleaning = decode_accuracy(epochs, cfg)
 
@@ -73,7 +80,7 @@ def run_subject(subject: int, cfg: dict) -> tuple:
     epochs_cleaned = apply_ica(ica, epochs, exclude=eog_indices)
 
     acc_ica_cleaned = decode_accuracy(epochs_cleaned, cfg)
-    return acc_no_cleaning, acc_ica_cleaned
+    return acc_no_cleaning, acc_ica_cleaned, n_over, len(epochs)
 
 
 def paired_test(acc_no_cleaning: np.ndarray, acc_ica_cleaned: np.ndarray) -> dict:
@@ -102,12 +109,12 @@ def _format_report(result: dict) -> str:
 EEGBCI ships no true EOG channel) improves mu/beta band-power decode accuracy relative to no
 cleaning at all, across subjects.
 
-**Note on scope:** this study omits config.yaml's amplitude-rejection stage (150uV
-peak-to-peak) for this dataset specifically -- confirmed empirically that threshold drops
-100% of trials here, since it was tuned against the sample dataset's ~1s auditory epochs, and
-peak-to-peak amplitude over EEGBCI's much longer 5s imagery window exceeds it on every trial.
-A discovered limitation of a fixed-threshold criterion across differing epoch durations, not
-a bug worked around silently.
+**Note on scope:** this study omits config.yaml's amplitude-rejection stage
+({result['threshold_uv']:.0f}uV peak-to-peak). Measured on these subjects, it would drop
+{result['n_over_threshold']} of {result['n_trials']} trials ({100 * result['n_over_threshold'] / result['n_trials']:.0f}%), too many to
+decode from. The threshold was tuned against the sample dataset's ~1s auditory epochs, and
+peak-to-peak amplitude is larger over EEGBCI's 5s imagery window. This is a limitation of a
+fixed threshold across different epoch durations.
 
 **Subjects:** {result['n_subjects']} (PhysioNet EEGBCI, IDs: {result['subjects']})
 
@@ -127,23 +134,27 @@ def main(subjects: list = None, cfg_path: str = "config.yaml") -> dict:
     cfg = load_config(cfg_path)
 
     acc_no_cleaning, acc_ica_cleaned, ran = [], [], []
+    n_over_threshold = n_trials = 0
     for subject in subjects:
         try:
-            no_clean, ica_clean = run_subject(subject, cfg)
+            no_clean, ica_clean, n_over, n = run_subject(subject, cfg)
         except Exception:
             logger.exception(f"subject {subject} failed -- continuing with next subject")
             continue
         acc_no_cleaning.append(no_clean)
         acc_ica_cleaned.append(ica_clean)
         ran.append(subject)
-        logger.info(f"subject {subject}: no_cleaning={no_clean:.3f}  ica_cleaned={ica_clean:.3f}")
+        n_over_threshold += n_over
+        n_trials += n
+        logger.info(f"subject {subject}: no_cleaning={no_clean:.3f}  ica_cleaned={ica_clean:.3f}  over_threshold={n_over}/{n}")
 
     result = paired_test(np.array(acc_no_cleaning), np.array(acc_ica_cleaned))
-    result["subjects"] = ran
+    result.update(subjects=ran, n_over_threshold=n_over_threshold, n_trials=n_trials,
+                  threshold_uv=cfg["preprocessing"]["reject_threshold_uv"])
 
     report_path = Path(cfg["paths"]["reports"]) / "group_decode_study.md"
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(_format_report(result))
+    report_path.write_text(_format_report(result), encoding="utf-8")
     logger.info(f"wrote report -> {report_path}")
 
     return result

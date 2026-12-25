@@ -4,12 +4,12 @@
 EEGBCI ships no true EOG channel) improves mu/beta band-power decode accuracy relative to no
 cleaning at all, across subjects.
 
-**Note on scope:** this study omits config.yaml's amplitude-rejection stage (150uV
-peak-to-peak) for this dataset specifically -- confirmed empirically that threshold drops
-100% of trials here, since it was tuned against the sample dataset's ~1s auditory epochs, and
-peak-to-peak amplitude over EEGBCI's much longer 5s imagery window exceeds it on every trial.
-A discovered limitation of a fixed-threshold criterion across differing epoch durations, not
-a bug worked around silently.
+**Note on scope:** this study omits config.yaml's amplitude-rejection stage
+(150uV peak-to-peak). Measured on these subjects, it would drop
+650 of 675 trials (96%), too many to
+decode from. The threshold was tuned against the sample dataset's ~1s auditory epochs, and
+peak-to-peak amplitude is larger over EEGBCI's 5s imagery window. This is a limitation of a
+fixed threshold across different epoch durations.
 
 **Subjects:** 15 (PhysioNet EEGBCI, IDs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
 
